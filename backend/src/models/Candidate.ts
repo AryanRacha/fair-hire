@@ -8,8 +8,8 @@ export interface ICandidate extends Document {
     matchScore?: number;
     fitScore?: number;
     fitBreakdown?: any;
-    resumeQuality?: any;
     limeData?: any[];
+    status: 'pending' | 'shortlisted' | 'rejected';
     createdAt: Date;
     updatedAt: Date;
 }
@@ -23,8 +23,8 @@ const CandidateSchema: Schema = new Schema(
         matchScore: { type: Number, default: 0 },
         fitScore: { type: Number, default: 0 },
         fitBreakdown: { type: Schema.Types.Mixed },
-        resumeQuality: { type: Schema.Types.Mixed },
         limeData: [{ type: Schema.Types.Mixed }],
+        status: { type: String, enum: ['pending', 'shortlisted', 'rejected'], default: 'pending' },
     },
     { timestamps: true }
 );

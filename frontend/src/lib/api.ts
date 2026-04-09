@@ -106,11 +106,23 @@ export const api = {
     return res.json();
   },
 
-  getCandidates: async (formId: string) => {
-    const res = await fetch(`${API_BASE_URL}/form/${formId}/candidate`, {
+  getCandidates: async (formId: string, minScore?: number) => {
+    const url = new URL(`${API_BASE_URL}/form/${formId}/candidate`);
+    if (minScore && minScore > 0) url.searchParams.set('minScore', String(minScore));
+    const res = await fetch(url.toString(), {
       headers: getAuthHeaders(),
     });
     if (!res.ok) throw new Error("Failed to fetch candidates");
+    return res.json();
+  },
+
+  updateCandidateStatus: async (formId: string, candidateId: string, status: 'pending' | 'shortlisted' | 'rejected') => {
+    const res = await fetch(`${API_BASE_URL}/form/${formId}/candidate/${candidateId}/status`, {
+      method: "PATCH",
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ status }),
+    });
+    if (!res.ok) throw new Error("Failed to update candidate status");
     return res.json();
   },
 };

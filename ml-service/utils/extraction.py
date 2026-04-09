@@ -47,6 +47,11 @@ def download_and_extract(url: str) -> str:
             
         text = extract_text_from_file(temp_file_path)
         os.remove(temp_file_path)
+        
+        words = len(text.split())
+        if words < 25:
+            raise HTTPException(status_code=422, detail=f"Extracted only {words} words. The document may be image-scanned or corrupt. Please provide a standard text PDF.")
+            
         return text
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to fetch or parse resume from URL: {str(e)}")

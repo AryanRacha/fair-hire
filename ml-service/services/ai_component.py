@@ -1,56 +1,14 @@
 """
-Resume Analyzer – Company–Applicant Match + Grammarly-style Feedback
-
-Run locally:
-  python -m venv .venv && source .venv/bin/activate  # (Windows: .venv\Scripts\activate)
-  pip install -r requirements.txt  # OR: pip install flask scikit-learn nltk textstat language_tool_python
-  python app.py
-
-Notes:
-- Grammar checks via language_tool_python are optional and will auto-disable if Java or the package isn't available.
-- This is an in-memory MVP. Swap the simple dict stores with a DB for production.
+Resume Analyzer – Rule-based scoring + Skills/Experience/Education matching
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional, Tuple
 
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.preprocessing import StandardScaler
 
-# Optional deps: gracefully degrade if unavailable
-try:
-    import textstat  # readability metrics
-except Exception:  # pragma: no cover
-    textstat = None
-
-try:
-    import language_tool_python  # grammar/style
-except Exception:  # pragma: no cover
-    language_tool_python = None
-
-
-# ----------------------------
-# Simple in-memory data stores
-# ----------------------------
-@dataclass
-class Company:
-    company_id: int
-    name: str
-    requirements: dict  # {skills: [..], experience: int, education: [..]}
-
-
-@dataclass
-class Candidate:
-    candidate_id: int
-    name: str
-    resume_text: str
-
-
-companies: Dict[int, Company] = {}
-candidates: Dict[int, Candidate] = {}
 
 
 # ----------------------------
@@ -71,23 +29,68 @@ def tokenize(s: str) -> List[str]:
 # Skill lexicon (expand as needed)
 # ----------------------------
 DEFAULT_SKILLS = {
-    "python", "java", "c", "c++", "c#", ".net", "javascript", "typescript", "node", "node.js",
-    "react", "angular", "vue", "django", "flask", "spring", "fastapi",
-    "sql", "mysql", "postgres", "mongodb", "redis", "elasticsearch",
-    "aws", "azure", "gcp", "docker", "kubernetes", "terraform", "linux",
-    "pandas", "numpy", "scikit-learn", "sklearn", "tensorflow", "pytorch", "nlp", "llm",
-    "machine learning", "deep learning", "data science", "etl", "airflow",
+    "python", "java", "c", "c++", "c#", ".net", "javascript", "typescript", "node.js", "go", "rust", "ruby", "php", "kotlin", "swift", "scala", "bash",
+    "react", "angular", "vue", "next.js", "svelte", "django", "flask", "spring", "fastapi", "express.js", "ruby on rails", "nestjs",
+    "html", "css", "tailwind", "sass", "bootstrap", "material ui", "redux",
+    "sql", "mysql", "postgres", "mongodb", "redis", "elasticsearch", "cassandra", "dynamodb", "mariadb", "firebase", "supabase", "sqlite", "oracle",
+    "aws", "azure", "gcp", "docker", "kubernetes", "terraform", "linux", "ci/cd", "ansible", "prometheus", "grafana",
+    "pandas", "numpy", "scikit-learn", "tensorflow", "pytorch", "nlp", "llm", "machine learning", "deep learning", "data science", "etl", "airflow",
+    "git", "github", "gitlab", "bitbucket", "jira", "agile", "scrum", "figma", "excel", "tableau", "power bi", "postman", "graphql", "rest",
+    "data structures", "algorithms", "data structures and algorithms", "object oriented programming", "system design", "database management systems", 
+    "relational databases", "operating systems", "computer networks", "artificial intelligence"
 }
 
-# Map common synonyms/aliases → canonical
 SKILL_SYNONYMS = {
     "js": "javascript",
     "ts": "typescript",
     "tf": "tensorflow",
     "scikit learn": "scikit-learn",
+    "sklearn": "scikit-learn",
     "ml": "machine learning",
     "dl": "deep learning",
     "postgresql": "postgres",
+    "reactjs": "react",
+    "react.js": "react",
+    "node": "node.js",
+    "nodejs": "node.js",
+    "vuejs": "vue",
+    "vue.js": "vue",
+    "next": "next.js",
+    "nextjs": "next.js",
+    "express": "express.js",
+    "expressjs": "express.js",
+    "nest": "nestjs",
+    "rails": "ruby on rails",
+    "ror": "ruby on rails",
+    "k8s": "kubernetes",
+    "google cloud": "gcp",
+    "google cloud platform": "gcp",
+    "amazon web services": "aws",
+    "golang": "go",
+    "cpp": "c++",
+    "c plus plus": "c++",
+    "csharp": "c#",
+    "c sharp": "c#",
+    "dotnet": ".net",
+    ".net core": ".net",
+    "github actions": "ci/cd",
+    "gitlab ci": "ci/cd",
+    "jenkins": "ci/cd",
+    "restful": "rest",
+    "rest api": "rest",
+    "powerbi": "power bi",
+    "dsa": "data structures and algorithms",
+    "algo": "algorithms",
+    "algos": "algorithms",
+    "data structure": "data structures",
+    "oop": "object oriented programming",
+    "oops": "object oriented programming",
+    "object-oriented programming": "object oriented programming",
+    "dbms": "database management systems",
+    "rdbms": "relational databases",
+    "os": "operating systems",
+    "ai": "artificial intelligence",
+    "system architecture": "system design"
 }
 
 
@@ -118,12 +121,14 @@ def extract_skills(text: str, custom_list: Optional[List[str]] = None) -> List[s
 
     # Add any custom skills provided by the company
     if custom_list:
+        normalized_doc = normalize(text)
         for s in custom_list:
             s_norm = canonicalize_skill(s)
-            if s_norm in normalize(text):
+            original_lower = s.lower().strip()
+            if s_norm in normalized_doc or f" {original_lower} " in f" {normalized_doc} ":
                 uni.add(s_norm)
 
-    return sorted(uni)
+    return sorted(list(uni))
 
 
 # ----------------------------
@@ -131,11 +136,67 @@ def extract_skills(text: str, custom_list: Optional[List[str]] = None) -> List[s
 # ----------------------------
 YEAR_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)", re.I)
 
+import datetime
 
-def extract_years_of_experience(text: str) -> Optional[float]:
+def extract_years_of_experience(text: str) -> float:
+    # 1. Look for explicit strings "X years"
     matches = [float(m.group(1)) for m in YEAR_PATTERN.finditer(text)]
-    return max(matches) if matches else None
-
+    if matches:
+        return max(matches)
+        
+    # Isolate Experience section if possible to avoid counting college years
+    lower_text = text.lower()
+    exp_idx = lower_text.find("experience")
+    search_text = text
+    
+    if exp_idx != -1:
+        section_text = lower_text[exp_idx + len("experience"):]
+        next_sections = [section_text.find(sec) for sec in ["education", "projects", "skills", "certifications", "achievements"] if section_text.find(sec) != -1]
+        if next_sections:
+            search_text = text[exp_idx : exp_idx + len("experience") + min(next_sections)]
+        else:
+            search_text = text[exp_idx:]
+            
+    # Very robust pattern for finding 'MM YYYY - MM YYYY' or 'MAR\'24-MAR\'25' or '2020 - Present'
+    EXP_RANGE_PATTERN = re.compile(
+        r"\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,'’]*\d{2,4}|\d{4})\s*(?:-|–|to)\s*((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,'’]*\d{2,4}|\d{4}|present|current|now)\b",
+        re.I
+    )
+    
+    ranges = EXP_RANGE_PATTERN.findall(search_text)
+    
+    def parse_yr(s: str) -> int:
+        digits = re.search(r"\d{2,4}", s)
+        if digits:
+            y = int(digits.group())
+            return y + 2000 if y < 100 else y
+        if "present" in s.lower() or "current" in s.lower() or "now" in s.lower():
+            return datetime.datetime.now().year
+        return 0
+        
+    intervals = []
+    for r1, r2 in ranges:
+        y1 = parse_yr(r1)
+        y2 = parse_yr(r2)
+        # Ensure year logic is sane
+        if 1950 < y1 <= datetime.datetime.now().year + 1 and y2 >= y1:
+            intervals.append((y1, max(y2, y1 + 0.5)))
+            
+    if not intervals:
+        return 0.0
+        
+    # Sort and merge overlapping intervals (e.g. parallel freelance projects)
+    intervals.sort(key=lambda x: x[0])
+    merged = [intervals[0]]
+    for current in intervals[1:]:
+        prev = merged[-1]
+        if current[0] <= prev[1]:
+            merged[-1] = (prev[0], max(prev[1], current[1]))
+        else:
+            merged.append(current)
+            
+    total_years = sum((end - start) for start, end in merged)
+    return float(round(total_years, 1))
 
 EDU_KEYWORDS = {
     "computer science", "information technology", "data science", "software engineering",
@@ -159,32 +220,22 @@ def education_match_score(requirements: dict, resume_text: str) -> int:
     return 40
 
 
-# ----------------------------
-# Similarity scoring (TF‑IDF)
-# ----------------------------
-def tfidf_cosine(a: str, b: str) -> float:
-    vec = TfidfVectorizer()
-    m = vec.fit_transform([a, b])
-    return float(cosine_similarity(m[0:1], m[1:2])[0][0])
-
+# TF-IDF removed for rule-based stability
 
 # ----------------------------
 # Fit analysis (weighted)
 # ----------------------------
 def compute_fit(requirements: dict, resume_text: str) -> Tuple[float, dict]:
-    # Requirements flattening for semantic similarity
-    req_text = " ".join(requirements.get("skills", [])) + " " + " ".join(requirements.get("education", []))
-    if "experience" in requirements:
-        req_text += f" {requirements['experience']} years experience"
-
-    sim = tfidf_cosine(req_text, resume_text)  # 0..1
-
     # Skills score via Jaccard overlap
     req_skills = [canonicalize_skill(s) for s in requirements.get("skills", [])]
     cand_skills = extract_skills(resume_text, custom_list=req_skills)
     set_req, set_cand = set(req_skills), set(cand_skills)
-    jacc = len(set_req & set_cand) / len(set_req) if set_req else 1.0
-    skills_score = int(round(jacc * 100))
+    
+    if not set_req:
+        skills_score = 50  # Neutral if recruiter specified no skills
+    else:
+        jacc = len(set_req & set_cand) / len(set_req)
+        skills_score = int(round(jacc * 100))
 
     # Experience score
     req_years = requirements.get("experience")
@@ -202,22 +253,18 @@ def compute_fit(requirements: dict, resume_text: str) -> Tuple[float, dict]:
     # Education score
     edu_score = education_match_score(requirements, resume_text)
 
-    # Weighted overall
-    weights = {"skills": 0.6, "experience": 0.25, "education": 0.15}
+    # Weighted overall (Rule-based specific)
+    weights = {"skills": 0.5, "experience": 0.35, "education": 0.15}
     overall = (
             skills_score * weights["skills"]
             + exp_score * weights["experience"]
             + edu_score * weights["education"]
     )
 
-    # Blend with semantic similarity to avoid keyword gaming (10% weight)
-    overall = 0.9 * overall + 0.1 * (sim * 100)
-
     breakdown = {
         "skills": skills_score,
         "experience": exp_score,
         "education": edu_score,
-        "semantic": int(round(sim * 100)),
         "matched_skills": sorted(list(set_req & set_cand)),
         "missing_skills": sorted(list(set_req - set_cand)),
     }
@@ -225,89 +272,4 @@ def compute_fit(requirements: dict, resume_text: str) -> Tuple[float, dict]:
     return round(overall, 2), breakdown
 
 
-# ----------------------------
-# Grammarly-style resume feedback
-# ----------------------------
-ACTION_VERBS = [
-    "built", "developed", "designed", "led", "optimized", "implemented", "launched",
-    "automated", "reduced", "increased", "improved", "delivered", "owned", "created",
-    "engineered", "constructed", "initiated", "executed", "analyzed", "produced",
-]
 
-GENERIC_PHRASES = [
-    "responsible for", "worked on", "helped with", "involved in", "participated in",
-    "hardworking", "team player", "result-oriented", "self-starter",
-]
-
-PASSIVE_HINT = re.compile(r"\b(?:was|were|is|are|been|being|be)\b\s+\w+ed\b.*?(?:\bby\b)?", re.I)
-
-SECTIONS = [
-    "education", "experience", "projects", "skills", "certifications",
-    "summary", "achievements", "objective", "internships", "work"
-]
-
-
-def resume_quality(resume_text: str) -> Dict[str, object]:
-    tips: List[str] = []
-    text_norm = normalize(resume_text)
-
-    # Section presence
-    missing_sections = [s for s in SECTIONS if s not in text_norm]
-    if missing_sections:
-        tips.append(f"Consider adding sections: {', '.join(missing_sections[:3])}.")
-
-    # Action verbs
-    if not any(av in text_norm for av in ACTION_VERBS):
-        tips.append("Use strong action verbs (e.g., built, optimized, implemented) at bullet starts.")
-
-    # Generic phrasing
-    for gp in GENERIC_PHRASES:
-        if gp in text_norm:
-            tips.append(f"Replace generic phrase '{gp}' with specific, impact-focused wording.")
-            break
-
-    # Passive voice hint
-    if PASSIVE_HINT.search(resume_text):
-        tips.append("Reduce passive voice; prefer active constructions (e.g., 'Designed X' vs 'X was designed').")
-
-    # Quantification
-    if re.search(r"\b\d+%\b", resume_text) is None and re.search(r"\b\d+\b", resume_text) is None:
-        tips.append("Quantify impact with numbers (e.g., 'reduced latency by 35%').")
-
-    # Readability
-    readability = {}
-    if textstat is not None:
-        try:
-            readability = {
-                "flesch_reading_ease": textstat.flesch_reading_ease(resume_text),
-                "smog_index": textstat.smog_index(resume_text),
-                "avg_sentence_length": textstat.avg_sentence_length(resume_text),
-            }
-            tips.append("Aim for concise bullets (typically 10–20 words). Avoid long sentences.")
-        except Exception:
-            pass
-
-    # Grammar via LanguageTool (optional)
-    grammar_issues = []
-    if language_tool_python is not None:
-        try:
-            tool = language_tool_python.LanguageTool("en-US")
-            matches = tool.check(resume_text)
-            # Deduplicate messages and keep top 10
-            seen = set()
-            for m in matches:
-                msg = m.message.strip()
-                if msg and msg not in seen:
-                    grammar_issues.append(msg)
-                    seen.add(msg)
-                if len(grammar_issues) >= 10:
-                    break
-        except Exception:
-            # If Java unavailable or tool fails, skip silently
-            pass
-
-    return {
-        "readability": readability,
-        "grammar_issues": grammar_issues,
-        "suggestions": tips,
-    }

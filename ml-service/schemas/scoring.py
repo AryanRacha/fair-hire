@@ -8,6 +8,5 @@ class ScoreRequest(BaseModel):
 class ScoreResponse(BaseModel):
     fit_score: float
     xgboost_rank: float
-    lime_data: List[Any]
+    lime_data: List[Dict[str, Any]]
     fit_breakdown: Dict[str, Any]
-    resume_quality: Dict[str, Any]

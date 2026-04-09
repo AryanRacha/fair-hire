@@ -25,6 +25,27 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
             return;
         }
 
+        const normalizedEmail = email.trim().toLowerCase();
+
+        // Prevent duplicate applications
+        const existingCandidate = await Candidate.findOne({ 
+            formId: String(formId), 
+            email: normalizedEmail 
+        });
+
+        if (existingCandidate) {
+            // Clean up the newly uploaded redundant resume from Cloudinary
+            if (req.file && req.file.filename) {
+                try {
+                    await cloudinary.uploader.destroy(req.file.filename);
+                } catch (e) {
+                    console.error("Failed to clean up duplicate Cloudinary file", e);
+                }
+            }
+            res.status(409).json({ message: "You have already applied for this position." });
+            return;
+        }
+
         // multer-storage-cloudinary attaches the secure URL as req.file.path
         const resumeUrl = req.file.path;
 
@@ -36,12 +57,11 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
             const candidate = await Candidate.create({
                 formId: String(formId),
                 name,
-                email,
+                email: normalizedEmail,
                 resumeUrl,
                 matchScore: mlResult.xgboost_rank,
                 fitScore: mlResult.fit_score,
                 fitBreakdown: mlResult.fit_breakdown,
-                resumeQuality: mlResult.resume_quality,
                 limeData: mlResult.lime_data,
             });
 
@@ -75,8 +95,39 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
 export const getCandidatesByForm = async (req: Request, res: Response): Promise<void> => {
     try {
         const { formId } = req.params;
-        const candidates = await Candidate.find({ formId: String(formId) }).sort({ matchScore: -1, createdAt: -1 });
+        const minScore = req.query.minScore ? Number(req.query.minScore) : 0;
+        const candidates = await Candidate.find({ 
+            formId: String(formId),
+            ...(minScore > 0 ? { matchScore: { $gte: minScore } } : {})
+        }).sort({ matchScore: -1, createdAt: -1 });
         res.json(candidates);
+    } catch (error) {
+        res.status(500).json({ message: "Server error", error });
+    }
+};
+
+export const updateCandidateStatus = async (req: Request, res: Response): Promise<void> => {
+    try {
+        const { candidateId } = req.params;
+        const { status } = req.body;
+
+        if (!['pending', 'shortlisted', 'rejected'].includes(status)) {
+            res.status(400).json({ message: "Invalid status. Must be pending, shortlisted, or rejected." });
+            return;
+        }
+
+        const candidate = await Candidate.findByIdAndUpdate(
+            candidateId,
+            { status },
+            { new: true }
+        );
+
+        if (!candidate) {
+            res.status(404).json({ message: "Candidate not found" });
+            return;
+        }
+
+        res.json(candidate);
     } catch (error) {
         res.status(500).json({ message: "Server error", error });
     }

@@ -1,6 +1,6 @@
 import { useParams } from "react-router-dom"
 import { Button } from "../../components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card"
+import { Card, CardContent } from "../../components/ui/card"
 import { Input } from "../../components/ui/input"
 import { Label } from "../../components/ui/label"
 import { Building2, UploadCloud, Loader2, CheckCircle2 } from "lucide-react"
@@ -92,11 +92,7 @@ export default function Apply() {
             </CardContent>
           ) : (
             <>
-              <CardHeader className="space-y-1 text-center pb-6 border-b border-slate-100 mb-6 bg-slate-50/50">
-                <CardTitle className="text-2xl font-bold tracking-tight text-slate-900">Apply for Position</CardTitle>
-                <CardDescription className="text-slate-500 font-medium text-base mt-2">Submit your application for <span className="text-slate-900 font-bold">{job.title}</span> at <span className="text-slate-900 font-bold">{job.createdBy?.companyName || "Our Company"}</span></CardDescription>
-              </CardHeader>
-              <CardContent>
+              <CardContent className="pt-8">
                 {error && (
                   <div className="bg-red-50 text-red-600 border border-red-200 p-3 rounded-md mb-6 text-sm font-semibold shadow-sm">
                     {error}
