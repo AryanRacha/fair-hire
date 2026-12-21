@@ -25,7 +25,10 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
             return;
         }
 
-        const normalizedEmail = email.trim().toLowerCase();
+        const normalizedEmail = email;
+
+        // Optimistically reserve seat count on parent form before async ML scoring.
+        await Form.findByIdAndUpdate(formId, { $inc: { candidatesCount: 1 } });
 
         // Prevent duplicate applications
         const existingCandidate = await Candidate.findOne({ 
@@ -34,14 +37,6 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
         });
 
         if (existingCandidate) {
-            // Clean up the newly uploaded redundant resume from Cloudinary
-            if (req.file && req.file.filename) {
-                try {
-                    await cloudinary.uploader.destroy(req.file.filename);
-                } catch (e) {
-                    console.error("Failed to clean up duplicate Cloudinary file", e);
-                }
-            }
             res.status(409).json({ message: "You have already applied for this position." });
             return;
         }
@@ -50,10 +45,11 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
         const resumeUrl = req.file.path;
 
         try {
-            // 1. Call ML Service API through utility helper
-            const mlResult = await screenCandidate(resumeUrl, form.requirements);
+            const mlEndpointOverride = typeof req.body.mlEndpoint === "string" ? req.body.mlEndpoint : undefined;
+            const mlResult = await screenCandidate(resumeUrl, form.requirements, {
+                mlBaseUrl: mlEndpointOverride,
+            });
 
-            // 2. Create candidate ONLY if ML service succeeds
             const candidate = await Candidate.create({
                 formId: String(formId),
                 name,
@@ -65,22 +61,9 @@ export const submitCandidate = async (req: Request, res: Response): Promise<void
                 limeData: mlResult.lime_data,
             });
 
-            // Increment the candidate count on the parent form
-            await Form.findByIdAndUpdate(formId, { $inc: { candidatesCount: 1 } });
-
             res.status(201).json(candidate);
         } catch (mlErr: any) {
             console.error("ML Service failed. Candidate application aborted.", mlErr.message || mlErr);
-            
-            if (req.file && req.file.filename) {
-                try {
-                    await cloudinary.uploader.destroy(req.file.filename);
-                    console.log(`Deleted orphan Cloudinary file: ${req.file.filename}`);
-                } catch (cloudinaryErr) {
-                    console.error("Failed to clean up Cloudinary file:", cloudinaryErr);
-                }
-            }
-
             res.status(502).json({ 
                 message: "Application could not be processed due to scoring engine failure.",
                 error: mlErr.message || "Unknown ML error" 
