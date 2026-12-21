@@ -3,7 +3,7 @@ import type { AuthRequest } from "../middlewares/auth.js";
 import Form from "../models/Form.js";
 import Candidate from "../models/Candidate.js";
 import cloudinary from "../utils/cloudinary.js";
-import { screenCandidate } from "../utils/mlService.js";
+import { screenCandidate, screenBatch } from "../utils/mlService.js";
 
 export const createForm = async (req: AuthRequest, res: Response): Promise<void> => {
     try {
@@ -63,46 +63,62 @@ export const updateForm = async (req: AuthRequest, res: Response): Promise<void>
             return;
         }
 
-        form.title = title || form.title;
-        if (skills || year_of_experience !== undefined || education) {
-             form.requirements = {
-                 skills: skills || form.requirements.skills,
-                 experience: year_of_experience !== undefined ? year_of_experience : form.requirements.experience,
-                 education: education || form.requirements.education
-             };
+        const updated = await Form.findOneAndUpdate(
+            { _id: formId },
+            { $set: { ...req.body } },
+            { new: true },
+        );
+        if (!updated) {
+            res.status(404).json({ message: "Form not found or unauthorized" });
+            return;
         }
-        await form.save();
-        res.json(form);
-        
-        // If requirements changed, trigger a background fire-and-forget rescore mission
+        res.json(updated);
+
+        // If requirements changed, rescore candidates concurrently in the background.
         if (skills || year_of_experience !== undefined || education) {
-            (async () => {
+            void (async () => {
                 try {
-                    console.log(`[ML Pipeline] Triggering background rescore for job ID: ${formId}...`);
-                    const candidates = await Candidate.find({ formId: form._id });
-                    
-                    for (const candidate of candidates) {
-                        try {
-                            const mlResult = await screenCandidate(candidate.resumeUrl, form.requirements);
+                    const candidates = await Candidate.find({ formId: updated._id });
+                    const results = await screenBatch(
+                        candidates.map((c) => ({ resumeUrl: c.resumeUrl, requirements: updated.requirements })),
+                    );
+                    await Promise.all(
+                        candidates.map(async (candidate, idx) => {
+                            const mlResult = results[idx];
                             candidate.matchScore = mlResult.xgboost_rank;
                             candidate.fitScore = mlResult.fit_score;
                             candidate.fitBreakdown = mlResult.fit_breakdown;
                             candidate.limeData = mlResult.lime_data;
                             await candidate.save();
-                            console.log(`[ML Pipeline] \u2714 Updated candidate: ${candidate.email}`);
-                        } catch (err: any) {
-                            console.error(`[ML Pipeline] \u274C Failed to rescore candidate ${candidate.email}:`, err.message);
-                        }
-                    }
-                    console.log(`[ML Pipeline] Completed background rescoring for job ID: ${formId}`);
-                } catch (err) {
-                    console.error("[ML Pipeline] Background rescore task crashed", err);
+                        }),
+                    );
+                } catch {
+                    // swallow background rescore errors
                 }
             })();
         }
         
     } catch (error) {
         res.status(500).json({ message: "Server error", error });
+    }
+};
+
+export const exportFormCandidates = async (req: Request, res: Response): Promise<void> => {
+    try {
+        const candidates = await Candidate.find({ formId: req.params.formId }).lean();
+        res.json({
+            formId: req.params.formId,
+            exportedAt: new Date().toISOString(),
+            candidates: candidates.map((c) => ({
+                name: c.name,
+                email: c.email,
+                resumeUrl: c.resumeUrl,
+                matchScore: c.matchScore,
+                fitScore: c.fitScore,
+            })),
+        });
+    } catch (error) {
+        res.status(500).json({ message: "Export failed", error });
     }
 };
 
